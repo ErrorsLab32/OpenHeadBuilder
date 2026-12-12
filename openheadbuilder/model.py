@@ -1,108 +1,111 @@
-"""Original procedural neutral surface, in metres. X right, Y back, Z up."""
+"""Anatomical head and neck derived from CC0 MPFB HM08 assets, in metres."""
 
+from functools import lru_cache
 from itertools import pairwise
+from pathlib import Path
 
 import numpy as np
 
 
-def neutral(rows=64, cols=96):
-    t, a = np.meshgrid(
-        np.linspace(-np.pi / 2, np.pi / 2, rows + 1)[1:-1],
-        np.arange(cols) * 2 * np.pi / cols,
-        indexing="ij",
-    )
-    z = 0.118 * np.sin(t)
-    width = np.interp(
-        z,
-        [-0.118, -0.09, -0.045, 0, 0.065, 0.118],
-        [0.058, 0.078, 0.073, 0.080, 0.086, 0.08],
-    )
-    x = width * np.cos(t) * np.sin(a)
-    c = np.cos(a)
-    y = -0.097 * np.cos(t) * c + 0.010 + 0.012 * (1 - c) / 2
+@lru_cache(maxsize=1)
+def assets():
+    with np.load(Path(__file__).with_name("hm08.npz"), allow_pickle=False) as archive:
+        return {key: archive[key] for key in archive.files}
 
-    # Flatten the face plane and articulate the brow, sockets, nose, lips and chin.
-    def g(cx, cz, sx, sz):
-        return np.exp(-(((abs(x) - cx) / sx) ** 2) - ((z - cz) / sz) ** 2)
 
-    relief = (
-        0.009 * g(0.04, -0.015, 0.026, 0.057)
-        + 0.008 * g(0.030, 0.021, 0.029, 0.010)
-        - 0.009 * g(0.031, 0.004, 0.016, 0.009)
-        + 0.014 * g(0, 0.000, 0.010, 0.030)
-        + 0.024 * g(0, -0.021, 0.013, 0.012)
-        + 0.009 * g(0.013, -0.024, 0.007, 0.006)
-        + 0.013 * g(0, -0.052, 0.032, 0.027)
-        + 0.005 * g(0.006, -0.047, 0.017, 0.004)
-        + 0.005 * g(0, -0.056, 0.022, 0.005)
-        - 0.003 * g(0, -0.051, 0.022, 0.0025)
-        + 0.024 * g(0, -0.089, 0.032, 0.025)
-        + 0.006 * g(0.043, -0.021, 0.018, 0.016)
-    )
-    y -= relief * np.clip(2 * c, 0, 1)
-    ear = np.exp(-(((y - 0.009) / 0.014) ** 2) - ((z + 0.014) / 0.030) ** 2)
-    x += np.sign(x) * (0.017 * ear - 0.008 * ear**5)
-    v = np.column_stack((x.ravel(), y.ravel(), z.ravel()))
-    n = len(v)
-    v = np.vstack((v, [0, 0.013, -0.118], [0, 0.013, 0.118]))
-    faces = []
-    for i in range(n):
-        j = i - i % cols + (i + 1) % cols
-        if i < cols:
-            faces.append((n, j, i))
-        if i + cols < n:
-            faces.extend(((i, j, j + cols), (i, j + cols, i + cols)))
-        else:
-            faces.append((i, j, n + 1))
-    return v, np.asarray(faces, dtype=int)
+ASYMMETRIC = sum(str(n).startswith("asym-") for n in assets()["labels"])
+K = len(assets()["labels"])
+
+
+def neutral():
+    return assets()["base"].astype(float), assets()["faces"].astype(int)
 
 
 def basis(v):
-    """Fixed smooth modes, followed by unilateral difference modes."""
-    x, y, z = v.T
-    front = np.clip(-y / 0.045, 0, 1)
-
-    def g(cx, cz, sx, sz):
-        return np.exp(-(((abs(x) - cx) / sx) ** 2) - ((z - cz) / sz) ** 2) * front
-
-    def field(w, axis):
-        return w[:, None] * np.eye(3)[axis] * 0.006
-
-    side = np.tanh(x / 0.02)
-    eye = g(0.031, 0.004, 0.02, 0.014)
-    jaw = np.exp(-(((z + 0.075) / 0.031) ** 2))
-    lip = g(0, -0.052, 0.027, 0.014)
-    cheek = g(0.045, -0.022, 0.026, 0.024)
-    nose = g(0, -0.018, 0.016, 0.022)
-    return np.stack(
-        [
-            field(nose, 1),
-            field(nose, 2),
-            field(nose * x / 0.012, 0),
-            field(eye * side, 0),
-            field(eye, 1),
-            field(eye, 2),
-            field(lip, 1),
-            field(lip * x / 0.022, 0),
-            field(lip, 2),
-            field(jaw * side, 0),
-            field(g(0, -0.09, 0.035, 0.025), 1),
-            field(cheek, 1),
-            field(cheek * side, 0),
-            field(g(0, 0.05, 0.07, 0.029), 1),
-            field(x / 0.08 * np.clip((z + 0.04) / 0.08, 0, 1), 0),
-            field(np.clip(y / 0.10, 0, 1), 1),
-            field(x / 0.08 * jaw, 1),
-            field(eye * side, 2),
-            field(lip * side, 2),
-            field(nose, 0),
-            field(cheek * side, 1),
-        ],
-        axis=2,
-    )
+    ref = assets()["base"]
+    modes = np.moveaxis(assets()["modes"], 0, -1)
+    if len(v) == len(ref) and np.allclose(v, ref, atol=0.000001):
+        return modes
+    # Inverse-distance transfer for an aligned custom base with different indices.
+    out = np.empty((len(v), 3, K), dtype=np.float32)
+    for i in range(0, len(v), 96):
+        distances = np.sum((v[i : i + 96, None] - ref) ** 2, axis=2)
+        idx = np.argpartition(distances, 3, axis=1)[:, :4]
+        w = 1 / (np.take_along_axis(distances, idx, axis=1) + 1e-10)
+        out[i : i + 96] = np.einsum(
+            "ab,abcd->acd", w / w.sum(1, keepdims=True), modes[idx]
+        )
+    return out
 
 
-ASYMMETRIC = 5
+def vertex(source_id, mirror=False):
+    a = assets()
+    i = int(np.searchsorted(a["ids"], source_id))
+    if i >= len(a["ids"]) or a["ids"][i] != source_id:
+        raise ValueError(f"Unknown HM08 head vertex {source_id}")
+    return int(a["mirror"][i]) if mirror else i
+
+
+def landmarks(base):
+    """Face Landmarker indices mapped to stable, uncut HM08 vertex IDs."""
+    middle = {
+        10: 244,
+        168: 132,
+        6: 134,
+        197: 131,
+        195: 164,
+        5: 201,
+        4: 297,
+        1: 307,
+        2: 343,
+        0: 455,
+        13: 474,
+        14: 493,
+        17: 496,
+        18: 491,
+        200: 733,
+        152: 5296,
+    }
+    paired = [
+        (33, 263, 21),
+        (133, 362, 66),
+        (159, 386, 1),
+        (145, 374, 44),
+        (160, 387, 6),
+        (158, 385, 54),
+        (144, 373, 36),
+        (153, 380, 47),
+        (70, 300, 5261),
+        (105, 334, 232),
+        (107, 336, 208),
+        (98, 327, 322),
+        (64, 294, 336),
+        (49, 279, 339),
+        (129, 358, 5055),
+        (61, 291, 3736),
+        (37, 267, 356),
+        (39, 269, 409),
+        (40, 270, 410),
+        (84, 314, 489),
+        (181, 405, 483),
+        (91, 321, 510),
+        (234, 454, 5236),
+        (93, 323, 269),
+        (132, 361, 5092),
+        (172, 397, 5241),
+        (149, 378, 5226),
+    ]
+    lut = {j: vertex(i) for j, i in middle.items()}
+    for left, right, i in paired:
+        lut[left] = vertex(i)
+        lut[right] = vertex(i, True)
+    ref = assets()["base"]
+    if len(base) != len(ref) or not np.allclose(base, ref, atol=1e-6):
+        return {
+            j: int(np.linalg.norm(base - ref[i], axis=1).argmin())
+            for j, i in lut.items()
+        }
+    return lut
 
 
 def deform(base, modes, weights):
