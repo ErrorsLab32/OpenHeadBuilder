@@ -1,0 +1,14 @@
+schema_version = "1.0.0"
+id = "openheadbuilder"
+version = "0.1.0"
+name = "OpenHeadBuilder"
+tagline = "Fit a shared head mesh to multiple portrait photographs"
+maintainer = "ErrorsLab32"
+type = "add-on"
+website = "https://github.com/ErrorsLab32/OpenHeadBuilder"
+blender_version_min = "5.3.0"
+license = ["SPDX:GPL-3.0-or-later"]
+tags = ["Modeling", "3D View"]
+
+[permissions]
+files = "Read local photos and meshes and export reconstructed heads"

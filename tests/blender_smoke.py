@@ -1,0 +1,63 @@
+"""Run in background Blender with factory startup and isolated user resources."""
+import importlib
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import bpy
+import numpy as np
+
+root = Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(root))
+if not os.environ.get("BLENDER_USER_RESOURCES"):
+    raise RuntimeError("Set BLENDER_USER_RESOURCES to an empty test directory")
+archive = root/"dist/openheadbuilder-0.1.0.zip"
+print("Extension path",bpy.utils.user_resource("EXTENSIONS"))
+repo = next(r for r in bpy.context.preferences.extensions.repos if r.module=="user_default")
+bpy.ops.extensions.package_install_files(filepath=str(archive),repo=repo.module,enable_on_install=True)
+pkg = importlib.import_module("bl_ext.user_default.openheadbuilder")
+a = pkg.addon
+assert bpy.ops.ohb.action(action="create")=={"FINISHED"}
+s = bpy.context.scene.ohb
+v,f = a.geometry(s)
+assert len(v)==6050
+with tempfile.TemporaryDirectory() as tmp:
+    folder = Path(tmp)
+    image = bpy.data.images.new("Test",width=480,height=640)
+    image.file_format = "PNG"
+    image.filepath_raw = str(folder/"test.png")
+    image.save()
+    target = a.model.deform(v,a.model.basis(v),np.linspace(-.4,.4,21))
+    for angle in ["FRONT","LEFT","RIGHT","L34","R34","ABOVE"]:
+        r = a.add_image(bpy.context,s,image.filepath_raw)
+        r.angle = angle
+        w = a.view(r)
+        ids = np.arange(100,len(v),51)
+        ids = ids[a.visible(v,f,w,ids)]
+        for idx,xy in zip(ids,a.project(target[ids],w)):
+            a.add_pin(r,idx,xy)
+    a.snapshot(s,list(s.refs),"all",folder)
+    subprocess.run([a.interpreter(),"-I",a.__file__.replace("addon.py","worker.py"),
+                    str(folder)],check=True)
+    a.apply_fit(s,list(s.refs),folder)
+    print("RMS",[r.rms for r in s.refs])
+    assert max(r.rms for r in s.refs)<1.
+    assert np.linalg.norm(s.coeff)>.1
+    a.export(bpy.context,str(folder/"head.obj"),False)
+    a.export(bpy.context,str(folder/"head.fbx"),True)
+    assert (folder/"head.obj").stat().st_size>10000
+    assert (folder/"head.fbx").stat().st_size>10000
+    before = a.vertices(s.head.data)
+    uid = s.refs[0].pins[0].uid
+    bpy.ops.wm.save_as_mainfile(filepath=str(folder/"session.blend"))
+    bpy.ops.wm.open_mainfile(filepath=str(folder/"session.blend"))
+    s = bpy.context.scene.ohb
+    assert len(s.refs)==6 and s.refs[0].pins[0].uid==uid
+    assert s.base and s.refs[5].camera and s.refs[5].image
+    np.testing.assert_allclose(before,a.vertices(s.head.data))
+    bpy.ops.ohb.action(action="reset")
+    np.testing.assert_allclose(v,a.vertices(s.head.data))
+    bpy.ops.ohb.action(action="delete")
+    assert not s.head and not s.refs
+print("Blender integration passed")
