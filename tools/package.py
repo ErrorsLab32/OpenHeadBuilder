@@ -19,6 +19,8 @@ with ZipFile(out, "w", compression=ZIP_DEFLATED) as z:
         "addon.py",
         "solver.py",
         "model.py",
+        "hm08.npz",
+        "CC0.txt",
         "worker.py",
     ):
         z.write(src / name, name)

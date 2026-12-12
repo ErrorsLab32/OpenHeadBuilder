@@ -31,7 +31,7 @@ from mathutils import Matrix
 from mathutils.bvhtree import BVHTree
 
 from . import model
-from .solver import View, camera_matrix, fit, project, visible
+from .solver import View, camera_matrix, fit, predicted, project, usable, visible
 
 ANGLES = {
     "FRONT": (0, 0),
@@ -51,7 +51,7 @@ LABELS = [
     "Above",
     "Below",
 ]
-K = 21
+K = model.K
 _handle = None
 _busy = False
 
@@ -69,6 +69,7 @@ def sync(r):
 def angle_changed(r, context):
     r.use_hint = False
     r.pose[:2] = [math.radians(x) for x in ANGLES[r.angle]]
+    r.prior = r.pose[:3]
     sync(r)
 
 
@@ -104,6 +105,7 @@ class Pin(PropertyGroup):
     weight: FloatProperty(name="Pin weight", default=1, min=0, max=10)
     enabled: BoolProperty(name="Use pin", default=True)
     automatic: BoolProperty()
+    side: IntProperty(default=0, min=-2, max=2)
 
 
 class Ref(PropertyGroup):
@@ -128,15 +130,29 @@ class Ref(PropertyGroup):
     pose: FloatVectorProperty(size=6, default=(0, 0, 0, 0, 0, 0.5))
     rms: FloatProperty(default=-1)
     hint: FloatProperty(default=0.0)
+    prior: FloatVectorProperty(name="Pose estimate", size=3, subtype="EULER")
+    stabilize: BoolProperty(name="Stabilize pose")
     use_hint: BoolProperty(name="Use detected yaw")
 
 
 class State(PropertyGroup):
     head: PointerProperty(type=bpy.types.Object)
     base: PointerProperty(type=bpy.types.Mesh)
+    eye_a: PointerProperty(type=bpy.types.Object)
+    eye_b: PointerProperty(type=bpy.types.Object)
+    show_eyes: BoolProperty(default=False)
     refs: CollectionProperty(type=Ref)
     index: IntProperty(default=0, update=show)
-    coeff: FloatVectorProperty(size=K)
+    shape_data: StringProperty(default="")
+
+    @property
+    def coeff(self):
+        return json.loads(self.shape_data) if self.shape_data else [0.0] * K
+
+    @coeff.setter
+    def coeff(self, value):
+        self.shape_data = json.dumps(list(value), allow_nan=False)
+
     stiffness: FloatProperty(name="Geometry stiffness", default=1, min=0.01, max=100)
     symmetry: FloatProperty(name="Symmetry strength", default=1, min=0, max=100)
     locked: BoolProperty(name="Lock cameras")
@@ -168,10 +184,58 @@ def geometry(s):
     return v, triangles(s.base)
 
 
+def eye_guides(s, v):
+    """Optional independent display geometry. Excluded from the skin export."""
+    import bmesh
+
+    for flip, field in enumerate(("eye_a", "eye_b")):
+        eye = getattr(s, field)
+        if not s.show_eyes:
+            if eye:
+                mesh = eye.data
+                bpy.data.objects.remove(eye, do_unlink=True)
+                if not mesh.users:
+                    bpy.data.meshes.remove(mesh)
+            continue
+        if not eye:
+            mesh = bpy.data.meshes.new("OHB Eye Guide")
+            bm = bmesh.new()
+            bmesh.ops.create_uvsphere(bm, u_segments=64, v_segments=48, radius=0.0135)
+            bm.to_mesh(mesh)
+            bm.free()
+            eye = bpy.data.objects.new(mesh.name, mesh)
+            bpy.context.scene.collection.objects.link(eye)
+            eye.hide_select = True
+            setattr(s, field, eye)
+            for title, color in [
+                ("Sclera", (0.48, 0.455, 0.423, 1)),
+                ("Iris", (0.105, 0.077, 0.055, 1)),
+                ("Pupil", (0.018, 0.014, 0.013, 1)),
+            ]:
+                name = "OHB Guide " + title
+                mat = bpy.data.materials.get(name)
+                if mat is None:
+                    mat = bpy.data.materials.new(name)
+                    mat.diffuse_color = color
+                    mat.roughness = 0.45
+                mesh.materials.append(mat)
+            for face in mesh.polygons:
+                face.use_smooth = True
+                x, y, z = face.center
+                dist = math.hypot(x, z)
+                if y < 0 and dist < 0.0057:
+                    face.material_index = 2 if dist < 0.0026 or dist > 0.00525 else 1
+        center = (v[model.vertex(1, flip)] + v[model.vertex(44, flip)]) * 0.5
+        eye.location = (center + [0, 0.0142, 0]).tolist()
+        eye.rotation_euler.x = -0.1
+
+
 def put(s, v, c):
     s.coeff = c.tolist()
     s.head.data.vertices.foreach_set("co", v.astype(np.float32).ravel())
     s.head.data.update()
+    if s.show_eyes:
+        eye_guides(s, v)
 
 
 def create(s, v, f):
@@ -258,6 +322,8 @@ def view(r):
         if r.use_hint
         and any(p.automatic and p.enabled and p.weight > 0 for p in r.pins)
         else np.nan,
+        np.asarray([p.side for p in r.pins], int),
+        tuple(r.prior) if r.stabilize else (np.nan,) * 3,
     )
 
 
@@ -265,8 +331,9 @@ def diagnostics(s):
     v, f = geometry(s)
     for r in s.refs:
         w = view(r)
-        mask = w.active() & visible(v, f, w, w.ids)
-        e = project(v[w.ids[mask]], w) - w.pixels[mask]
+        uv = predicted(v, f, w)
+        mask = usable(v, f, w) & np.isfinite(uv).all(1)
+        e = uv[mask] - w.pixels[mask]
         r.rms = float(np.mean(np.sum(e**2, axis=1)) ** 0.5) if len(e) else -1.0
 
 
@@ -325,9 +392,21 @@ class OHB_OT_action(Operator):
         r = active(s)
         if self.action == "create":
             create(s, *model.neutral())
+        elif self.action == "eyes":
+            v, _ = geometry(s)
+            if not s.show_eyes and (
+                len(v) != len(model.assets()["base"])
+                or not np.allclose(vertices(s.base), model.assets()["base"])
+            ):
+                self.report({"WARNING"}, "Eye guides require the built-in HM08 head")
+                return {"CANCELLED"}
+            s.show_eyes = not s.show_eyes
+            eye_guides(s, v)
         elif self.action == "refresh":
             diagnostics(s)
         elif self.action == "delete":
+            s.show_eyes = False
+            eye_guides(s, None)
             while s.refs:
                 remove_image(context, s)
             obj, base = s.head, s.base
@@ -357,38 +436,20 @@ class OHB_OT_action(Operator):
         return {"FINISHED"}
 
 
-# Approximate neutral anatomical anchors in millimetres for the optional detector.
-ANCHORS = {
-    1: (0, -121, -21),
-    168: (0, -99, 9),
-    2: (0, -105, -30),
-    10: (0, -72, 74),
-    33: (-45, -78, 5),
-    133: (-16, -85, 4),
-    362: (16, -85, 4),
-    263: (45, -78, 5),
-    70: (-44, -83, 21),
-    107: (-16, -91, 24),
-    336: (16, -91, 24),
-    300: (44, -83, 21),
-    98: (-15, -99, -25),
-    327: (15, -99, -25),
-    61: (-25, -86, -51),
-    291: (25, -86, -51),
-    0: (0, -96, -46),
-    17: (0, -94, -57),
-    152: (0, -65, -105),
-    234: (-71, -20, -12),
-    454: (71, -20, -12),
-    172: (-52, -38, -73),
-    397: (52, -38, -73),
-}
-
-
 def align(s, r, detection):
     points = np.asarray(detection["points"])
     v, f = geometry(s)
     base = vertices(s.base)
+    mapping = model.landmarks(base)
+    if detection.get("reflected", False):
+        raw = model.landmarks(model.assets()["base"])
+        by_vertex = {v: j for j, v in raw.items()}
+        points = points.copy()
+        source = points.copy()
+        for key, idx in raw.items():
+            paired = by_vertex[model.assets()["mirror"][idx]]
+            x, y = source[paired]
+            points[key] = [r.image.size[0] - x, y]
     for i in reversed(range(len(r.pins))):
         if r.pins[i].automatic:
             r.pins.remove(i)
@@ -402,9 +463,12 @@ def align(s, r, detection):
         # Align the observed face centre to the projected brow/chin midpoint.
         # Off-axis views move this midpoint away from the head origin.
         axis = camera_matrix(w.pose)[:3, 2]
-        anchors = np.array([ANCHORS[10], ANCHORS[152]]) * 0.001
+        anchors = base[[mapping[10], mapping[152]]]
         r.pose[5] = np.clip(
-            w.focal * 0.18 / max(face_height, 1) + anchors.mean(0) @ axis, 0.2, 12.0
+            w.focal * np.linalg.norm(anchors[0] - anchors[1]) / max(face_height, 1)
+            + anchors.mean(0) @ axis,
+            0.2,
+            12.0,
         )
         r.pose[3] = r.pose[4] = 0.0
         w = view(r)
@@ -413,14 +477,40 @@ def align(s, r, detection):
         r.pose[3], r.pose[4] = float(shift[0]), -float(shift[1])
         sync(r)
         w = view(r)
-    idx = [np.linalg.norm(base * 1000 - a, axis=1).argmin() for a in ANCHORS.values()]
+    idx = list(mapping.values())
     used = set(w.ids)
     count = 0
-    for key, i, seen in zip(ANCHORS, idx, visible(v, f, w, idx)):
+    for key, i, seen in zip(mapping, idx, visible(v, f, w, idx)):
         xy = points[key]
+        # Face oval landmarks are view-dependent and cannot be fixed vertex pins.
+        if key in {234, 454, 93, 323, 132, 361, 172, 397, 149, 378}:
+            continue
         if seen and i not in used and np.all(xy >= 0) and np.all(xy < w.size):
             p = add_pin(r, i, xy, True)
-            p.weight = 0.5
+            p.weight = (
+                0.2
+                if key
+                in {
+                    10,
+                    70,
+                    300,
+                    105,
+                    334,
+                    107,
+                    336,
+                    234,
+                    454,
+                    93,
+                    323,
+                    132,
+                    361,
+                    172,
+                    397,
+                    149,
+                    378,
+                }
+                else 0.8
+            )
             used.add(i)
             count += 1
     diagnostics(s)
@@ -683,8 +773,8 @@ def draw_overlay():
     w = view(r)
     if max(w.ids) >= len(s.head.data.vertices):
         return
-    v = np.array([s.head.data.vertices[int(i)].co[:] for i in w.ids])
-    projected = project(v, w)
+    projected = predicted(vertices(s.head.data), triangles(s.base), w)
+    projected = np.where(np.isfinite(projected), projected, w.pixels)
     a, b = origin + w.pixels * scale, origin + projected * scale
     shader = gpu.shader.from_builtin("UNIFORM_COLOR")
 
@@ -704,6 +794,7 @@ def draw_overlay():
         draw("POINTS", a[~w.active()], (0.45, 0.45, 0.45, 1.0))
         draw("POINTS", a[w.active() & bad], (1.0, 0.09, 0.035, 1.0))
         draw("POINTS", a[w.active() & ~bad], (0.1, 1.0, 0.4, 1.0))
+        draw("POINTS", a[w.active() & (w.sides != 0)], (1.0, 0.55, 0.02, 1.0))
         gpu.state.point_size_set(5)
         draw("POINTS", b, (0.08, 0.7, 1.0, 1.0))
     finally:
@@ -717,6 +808,8 @@ class OHB_OT_pins(Operator):
     bl_label = "Edit Pins"
     bl_options: ClassVar[set[str]] = {"UNDO", "BLOCKING"}
 
+    contour: BoolProperty(default=False)
+
     def invoke(self, context, event):
         s = context.scene.ohb
         show(s, context)
@@ -724,7 +817,9 @@ class OHB_OT_pins(Operator):
         self.drag = False
         self.last = 0.0
         context.area.header_text_set(
-            "Drag a vertex or pin  |  Right-click to remove  |  Esc to exit"
+            "Click the outline, Shift for top or bottom"
+            if self.contour
+            else "Drag a vertex or pin  |  Right-click to remove  |  Esc to exit"
         )
         context.window_manager.modal_handler_add(self)
         return {"RUNNING_MODAL"}
@@ -773,6 +868,10 @@ class OHB_OT_pins(Operator):
             self.created = not near
             if near:
                 r.selected = int(distances.argmin())
+            elif self.contour:
+                axis = 1 if event.shift else 0
+                pin = add_pin(r, 0, xy)
+                pin.side = (axis + 1) * (1 if xy[axis] >= w.size[axis] / 2 else -1)
             else:
                 proj = project(self.v, w)
                 d = np.linalg.norm((proj - xy) * scale, axis=1)
@@ -786,9 +885,10 @@ class OHB_OT_pins(Operator):
             self.original = r.pins[r.selected].xy[:]
             self.base = vertices(s.base)
             self.modes = model.basis(self.base)
+            self.faces = f
             self.views = [view(ref) for ref in s.refs]
             for other in self.views:
-                other.weights[~visible(self.v, f, other, other.ids)] = 0.0
+                other.weights[~usable(self.v, f, other)] = 0.0
             self.drag = True
         if self.drag:
             p = r.pins[r.selected]
@@ -805,6 +905,7 @@ class OHB_OT_pins(Operator):
                         locked=True,
                         preview=True,
                         modes=self.modes,
+                        faces=self.faces,
                     )
                     put(s, v, c)
                 self.last = time.monotonic()
@@ -860,6 +961,7 @@ class OHB_PT_main(Panel):
             box.operator("ohb.import_base")
             return
         box.prop(s.head, "display_type", text="Display")
+        button(box, "Hide Eye Guides" if s.show_eyes else "Show Eye Guides", "eyes")
         button(box, "Reset Geometry", "reset")
         button(box, "Delete Head", "delete")
         box = section("References")
@@ -871,16 +973,24 @@ class OHB_PT_main(Panel):
             box.label(text="Camera Settings")
             box.prop(r, "angle")
             box.prop(r, "lens")
+            box.prop(r, "stabilize")
+            if r.stabilize:
+                box.prop(r, "prior", text="Yaw / Tilt / Roll")
             if any(p.automatic for p in r.pins):
                 box.prop(r, "use_hint")
             button(box, "View through Camera", "camera")
             box = section("Landmarks")
             button(box, "Auto Detect", "detect", "ohb.fit")
             box.operator("ohb.pins", text="Add Pin / Move Pin")
+            box.operator("ohb.pins", text="Add Silhouette Pin").contour = True
             box.prop(s, "overlay")
             if 0 <= r.selected < len(r.pins):
                 p = r.pins[r.selected]
-                box.label(text=f"Vertex {p.vertex} · {len(r.pins)} pins")
+                box.label(
+                    text="Silhouette"
+                    if p.side
+                    else f"Vertex {p.vertex} · {len(r.pins)} pins"
+                )
                 box.prop(p, "enabled")
                 box.prop(p, "weight")
                 button(box, "Remove Pin", "unpin")

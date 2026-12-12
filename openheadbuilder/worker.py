@@ -23,22 +23,31 @@ def detect(image, model):
         output = detector.detect(
             mp.Image(image_format=mp.ImageFormat.SRGB, data=pixels)
         )
+        reflected = not output.face_landmarks
+        if reflected:
+            output = detector.detect(
+                mp.Image(
+                    image_format=mp.ImageFormat.SRGB,
+                    data=np.ascontiguousarray(pixels[:, ::-1]),
+                )
+            )
     if not output.face_landmarks:
-        raise ValueError("No face detected")
+        raise ValueError("No face detected. Use manual pins and a profile contour")
     pts = [
         [p.x * pixels.shape[1], p.y * pixels.shape[0]] for p in output.face_landmarks[0]
     ]
     axis = output.facial_transformation_matrixes[0][:3, 2]
     return {
         "points": pts,
-        "yaw": float(np.arctan2(-axis[0], axis[2])),
+        "reflected": reflected,
+        "yaw": float(np.arctan2(-axis[0], axis[2])) * (-1 if reflected else 1),
         "pitch": float(-np.arcsin(np.clip(axis[1], -1, 1))),
     }
 
 
 def solve(folder):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-    from openheadbuilder.solver import View, fit, visible
+    from openheadbuilder.solver import View, fit, usable
 
     with np.load(folder / "input.npz", allow_pickle=False) as data:
         base, faces, current = data["base"], data["faces"], data["current"]
@@ -47,9 +56,9 @@ def solve(folder):
         for j in range(int(data["count"])):
             vals = [data[f"{j}_{key}"] for key in View.__annotations__]
             w = View(*vals)
-            w.weights[~visible(current, faces, w, w.ids)] = 0.0
+            w.weights[~usable(current, faces, w)] = 0.0
             views.append(w)
-        vertices, c, p = fit(base, views, **settings)
+        vertices, c, p = fit(base, views, faces=faces, **settings)
         np.savez(folder / "output.npz", v=vertices, c=c, p=p)
 
 

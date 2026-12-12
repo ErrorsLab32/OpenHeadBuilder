@@ -14,7 +14,7 @@ root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root))
 if not os.environ.get("BLENDER_USER_RESOURCES"):
     raise RuntimeError("Set BLENDER_USER_RESOURCES to an empty test directory")
-archive = root / "dist/openheadbuilder-0.1.0.zip"
+archive = root / "dist/openheadbuilder-0.2.0.zip"
 print("Extension path", bpy.utils.user_resource("EXTENSIONS"))
 repo = next(
     r for r in bpy.context.preferences.extensions.repos if r.module == "user_default"
@@ -27,14 +27,16 @@ a = pkg.addon
 assert bpy.ops.ohb.action(action="create") == {"FINISHED"}
 s = bpy.context.scene.ohb
 v, f = a.geometry(s)
-assert len(v) == 6050
+assert len(v) == 4284
+assert bpy.ops.ohb.action(action="eyes") == {"FINISHED"}
+assert s.eye_a and s.eye_b
 with tempfile.TemporaryDirectory() as tmp:
     folder = Path(tmp)
     image = bpy.data.images.new("Test", width=480, height=640)
     image.file_format = "PNG"
     image.filepath_raw = str(folder / "test.png")
     image.save()
-    target = a.model.deform(v, a.model.basis(v), np.linspace(-0.4, 0.4, 21))
+    target = a.model.deform(v, a.model.basis(v), np.linspace(-0.4, 0.4, a.model.K))
     for angle in ["FRONT", "LEFT", "RIGHT", "L34", "R34", "ABOVE"]:
         r = a.add_image(bpy.context, s, image.filepath_raw)
         r.angle = angle
@@ -76,11 +78,12 @@ with tempfile.TemporaryDirectory() as tmp:
     s = bpy.context.scene.ohb
     assert len(s.refs) == 6 and s.refs[0].pins[0].uid == uid
     assert s.base and s.refs[5].camera and s.refs[5].image
+    assert len(s.coeff) == 103 and s.eye_a and s.eye_b
     np.testing.assert_allclose(before, a.vertices(s.head.data))
     bpy.ops.ohb.action(action="reset")
     np.testing.assert_allclose(v, a.vertices(s.head.data))
     bpy.ops.ohb.action(action="delete")
-    assert not s.head and not s.refs
+    assert not s.head and not s.refs and not s.eye_a and not s.eye_b
     if os.getenv("OHB_TEST_IMAGE"):
         import json
 

@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from .model import load_obj, neutral, save_obj
-from .solver import View, camera_matrix, errors, fit, visible
+from .solver import View, camera_matrix, errors, fit, usable
 
 
 def run(doc, root, output):
@@ -24,7 +24,7 @@ def run(doc, root, output):
             size,
             float(item["focal"]),
             np.array(item["pose"], float),
-            np.array([p["vertex"] for p in pins], int),
+            np.array([p.get("vertex", 0) for p in pins], int),
             np.array([p["xy"] for p in pins], float).reshape(-1, 2),
             np.array(
                 [p.get("weight", 1.0) if p.get("enabled", True) else 0.0 for p in pins],
@@ -32,10 +32,11 @@ def run(doc, root, output):
             ),
             item.get("weight", 1.0),
             item.get("enabled", True),
+            sides=np.array([p.get("side", 0) for p in pins], int),
         )
         if np.any((w.ids < 0) | (w.ids >= len(base))):
             raise ValueError("Vertex index outside mesh")
-        w.weights[~visible(base, faces, w, w.ids)] = 0.0
+        w.weights[~usable(base, faces, w)] = 0.0
         views.append(w)
     result, coeff, poses = fit(
         base,
@@ -44,12 +45,13 @@ def run(doc, root, output):
         doc.get("stiffness", 1.0),
         doc.get("symmetry", 1.0),
         doc.get("locked", False),
+        faces=faces,
     )
     doc["shape"] = coeff.tolist()
     for w, pose in zip(views, poses):
         w.pose = pose
-    for item, w, e in zip(doc["views"], views, errors(result, views)):
-        active = w.active()
+    for item, w, e in zip(doc["views"], views, errors(result, views, faces)):
+        active = w.active() & np.isfinite(e)
         item.update(
             pose=w.pose.tolist(),
             size=w.size,
@@ -58,7 +60,7 @@ def run(doc, root, output):
         )
         for i, (pin, err, used) in enumerate(zip(item["pins"], e, active)):
             pin.setdefault("id", i)
-            pin.update(error=float(err), used=bool(used))
+            pin.update(error=float(err) if np.isfinite(err) else None, used=bool(used))
     save_obj(output, result, faces)
     return doc
 
