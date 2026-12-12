@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0 — Anatomical Reconstruction
+
+- Replaced the procedural head with a CC0 HM08 head and neck, 103 MPFB-derived modes and reproducible asset compilation.
+- Added explicit lid, lip, nostril and facial landmark mappings, profile silhouette pins, a pose prior and a lip separation penalty.
+- Added independent eye guides and a reflected detector retry for difficult profiles.
+- Preserved CPU fitting, the standalone JSON CLI, viewport editing, .blend persistence and mesh-only export. Start a new session for the new topology.
+- Added anatomical, contour and Blender round-trip checks. Profile accuracy, rim contact and likeness require visual review.
+
 ## 0.1.0 — 2026-12-12
 
 - Added an independent procedural neutral mesh, 21 deformation modes and a CPU multi-view perspective solver.
