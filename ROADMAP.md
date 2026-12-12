@@ -1,10 +1,12 @@
 # Roadmap
 
-1. Recover perspective camera poses and a neutral mesh from a marked image set. Export OBJ.
-2. Validate weighted robust multi-view fitting, camera locks, asymmetry and diagnostics against known synthetic ground truth.
-3. Build a Blender 5.3 extension with reference cameras, shared geometry and saved sessions.
-4. Edit projected pins in the viewport and refine the shape during interaction.
-5. Connect an optional, local landmark detector and evaluate profile visibility.
-6. Measure likeness on consented real and generated portraits. Verify normals, scale and orientation in Unreal Engine and test MetaHuman Identity.
+| Stage | Status | Next verification |
+| --- | --- | --- |
+| Mathematical prototype | Implemented | Test additional custom neutral meshes |
+| Multi-view fit | Implemented | Compare held-out views and independent ground truth |
+| Blender integration | Tested in 5.3.1 | Check other installations and display scales |
+| Interactive pins | Tested in the viewport | Extend profile silhouette handling and undo coverage |
+| Automatic alignment | Optional local detector | Calibrate mappings against varying portrait proportions |
+| MetaHuman pipeline | Partial | Validate orientation, likeness, and Identity solve quality |
 
-Track reproducible failures and unfinished validation in [Issues](https://github.com/ErrorsLab32/OpenHeadBuilder/issues).
+Track [engine validation](https://github.com/ErrorsLab32/OpenHeadBuilder/issues/1), [portrait evaluation](https://github.com/ErrorsLab32/OpenHeadBuilder/issues/2) and [geometric detail](https://github.com/ErrorsLab32/OpenHeadBuilder/issues/3).
