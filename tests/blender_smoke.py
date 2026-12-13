@@ -14,7 +14,7 @@ root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root))
 if not os.environ.get("BLENDER_USER_RESOURCES"):
     raise RuntimeError("Set BLENDER_USER_RESOURCES to an empty test directory")
-archive = root / "dist/openheadbuilder-0.2.0.zip"
+archive = root / "dist/openheadbuilder-0.3.0.zip"
 print("Extension path", bpy.utils.user_resource("EXTENSIONS"))
 repo = next(
     r for r in bpy.context.preferences.extensions.repos if r.module == "user_default"
@@ -80,6 +80,36 @@ with tempfile.TemporaryDirectory() as tmp:
     assert s.base and s.refs[5].camera and s.refs[5].image
     assert len(s.coeff) == 103 and s.eye_a and s.eye_b
     np.testing.assert_allclose(before, a.vertices(s.head.data))
+    assert s.drag_mode == "DIRECT"
+    r = s.refs[0]
+    pin = r.pins[0]
+    pin.xy = (a.project(before[[pin.vertex]], a.view(r))[0] + [3, 0]).tolist()
+    pin.edit_order = 1
+    a.rebuild(s)
+    for step in ("drag", "fit", "reopen"):
+        if step == "fit":
+            a.snapshot(s, list(s.refs), "all", folder)
+            subprocess.run(
+                [
+                    a.interpreter(),
+                    "-I",
+                    a.__file__.replace("addon.py", "worker.py"),
+                    str(folder),
+                ],
+                check=True,
+            )
+            a.apply_fit(s, list(s.refs), folder)
+        elif step == "reopen":
+            bpy.ops.wm.save_as_mainfile(filepath=str(folder / "edited.blend"))
+            bpy.ops.wm.open_mainfile(filepath=str(folder / "edited.blend"))
+            s = bpy.context.scene.ohb
+        r = s.refs[0]
+        pin = r.pins[0]
+        assert pin.edit_order == 1
+        projected = a.project(a.vertices(s.head.data)[[pin.vertex]], a.view(r))
+        np.testing.assert_allclose(projected[0], pin.xy[:], atol=0.001)
+    bpy.ops.ohb.action(action="clear_edits")
+    assert not a.handles(s) and s.refs[0].pins[0].uid == uid
     bpy.ops.ohb.action(action="reset")
     np.testing.assert_allclose(v, a.vertices(s.head.data))
     bpy.ops.ohb.action(action="delete")

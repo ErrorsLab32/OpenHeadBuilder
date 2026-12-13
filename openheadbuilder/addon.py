@@ -31,6 +31,7 @@ from mathutils import Matrix
 from mathutils.bvhtree import BVHTree
 
 from . import model
+from .direct import apply_handle
 from .solver import View, camera_matrix, fit, predicted, project, usable, visible
 
 ANGLES = {
@@ -105,6 +106,8 @@ class Pin(PropertyGroup):
     weight: FloatProperty(name="Pin weight", default=1, min=0, max=10)
     enabled: BoolProperty(name="Use pin", default=True)
     automatic: BoolProperty()
+    edit_order: IntProperty(default=0, min=0)
+    radius_mm: FloatProperty(default=18, min=3, max=80)
     side: IntProperty(default=0, min=-2, max=2)
 
 
@@ -144,6 +147,26 @@ class State(PropertyGroup):
     refs: CollectionProperty(type=Ref)
     index: IntProperty(default=0, update=show)
     shape_data: StringProperty(default="")
+    drag_mode: EnumProperty(
+        name="Pin drag",
+        items=[
+            (
+                "DIRECT",
+                "Direct",
+                "Move the local surface immediately at fixed camera depth",
+            ),
+            ("FIT", "Fit", "Refit the whole head from all active views after release"),
+        ],
+        default="DIRECT",
+    )
+    radius_mm: FloatProperty(
+        name="Radius (mm)",
+        default=18.0,
+        min=3.0,
+        max=80.0,
+        precision=1,
+        description="Local falloff radius. Long drags automatically use a wider area",
+    )
 
     @property
     def coeff(self):
@@ -337,6 +360,55 @@ def diagnostics(s):
         r.rms = float(np.mean(np.sum(e**2, axis=1)) ** 0.5) if len(e) else -1.0
 
 
+def handles(s, skip=""):
+    """Read handles in edit order, independent of the selected reference."""
+    items = []
+    for r in s.refs:
+        for i, p in enumerate(r.pins):
+            if p.edit_order and p.uid != skip:
+                items.append((p.edit_order, r, i))
+    return sorted(items, key=lambda item: item[0])
+
+
+def enabled_handle(r, p):
+    return r.enabled and p.enabled and r.weight > 0 and p.weight > 0
+
+
+def local_surface(s, positions, faces, skip=""):
+    result = positions
+    protected = set()
+    for _, r, i in handles(s, skip):
+        p = r.pins[i]
+        if not enabled_handle(r, p):
+            continue
+        w = view(r)
+        result, _ = apply_handle(result, faces, w, i, p.radius_mm * 0.001, protected)
+        if not p.side:
+            protected.add(p.vertex)
+    return result
+
+
+def rebuild(s):
+    base = vertices(s.base)
+    coeff = np.asarray(s.coeff)
+    shape = model.deform(base, model.basis(base), coeff)
+    put(s, local_surface(s, shape, triangles(s.base)), coeff)
+
+
+def discard_edits(s):
+    for _, r, i in handles(s):
+        r.pins[i].edit_order = 0
+
+
+def remove_pin(s, r, i):
+    local = r.pins[i].edit_order
+    r.pins.remove(i)
+    r.selected = min(i, len(r.pins) - 1)
+    if local:
+        rebuild(s)
+    diagnostics(s)
+
+
 def add_pin(r, idx, xy, auto=False):
     p = r.pins.add()
     p.uid = uuid.uuid4().hex
@@ -403,6 +475,8 @@ class OHB_OT_action(Operator):
             s.show_eyes = not s.show_eyes
             eye_guides(s, v)
         elif self.action == "refresh":
+            if handles(s):
+                rebuild(s)
             diagnostics(s)
         elif self.action == "delete":
             s.show_eyes = False
@@ -418,21 +492,32 @@ class OHB_OT_action(Operator):
                     bpy.data.meshes.remove(mesh)
             if base and not base.users:
                 bpy.data.meshes.remove(base)
+        elif self.action == "clear_edits":
+            discard_edits(s)
+            rebuild(s)
+            diagnostics(s)
         elif self.action == "reset":
+            discard_edits(s)
             put(s, vertices(s.base), np.zeros(K))
             diagnostics(s)
         elif self.action == "camera":
             show(s, context)
         elif self.action == "remove":
+            edited = any(p.edit_order for p in r.pins)
             remove_image(context, s)
+            if edited:
+                rebuild(s)
+                diagnostics(s)
         elif self.action == "clear":
+            edited = any(p.edit_order for p in r.pins)
             r.pins.clear()
+            if edited:
+                rebuild(s)
+                diagnostics(s)
             r.selected = -1
             r.rms = -1
         elif self.action == "unpin" and 0 <= r.selected < len(r.pins):
-            r.pins.remove(r.selected)
-            r.selected = len(r.pins) - 1
-            diagnostics(s)
+            remove_pin(s, r, r.selected)
         return {"FINISHED"}
 
 
@@ -530,6 +615,14 @@ def settings(s, action):
 def snapshot(s, refs, action, folder):
     current, f = geometry(s)
     arrays = {}
+    if handles(s):
+        base = vertices(s.base)
+        shape = model.deform(base, model.basis(base), np.asarray(s.coeff))
+        arrays["offset"] = (
+            current - shape
+            if action == "camera"
+            else local_surface(s, shape, f) - shape
+        )
     for j, r in enumerate(refs):
         for key, value in vars(view(r)).items():
             arrays[f"{j}_{key}"] = value
@@ -550,6 +643,8 @@ def apply_fit(s, refs, folder):
         for r, p in zip(refs, data["p"]):
             r.pose = p.tolist()
             sync(r)
+        if handles(s) and not bool(data["camera_only"]):
+            rebuild(s)
     diagnostics(s)
 
 
@@ -795,6 +890,8 @@ def draw_overlay():
         draw("POINTS", a[w.active() & bad], (1.0, 0.09, 0.035, 1.0))
         draw("POINTS", a[w.active() & ~bad], (0.1, 1.0, 0.4, 1.0))
         draw("POINTS", a[w.active() & (w.sides != 0)], (1.0, 0.55, 0.02, 1.0))
+        direct = np.array([p.edit_order > 0 for p in r.pins])
+        draw("POINTS", a[direct & w.active()], (1.0, 0.24, 0.76, 1.0))
         gpu.state.point_size_set(5)
         draw("POINTS", b, (0.08, 0.7, 1.0, 1.0))
     finally:
@@ -819,7 +916,7 @@ class OHB_OT_pins(Operator):
         context.area.header_text_set(
             "Click the outline, Shift for top or bottom"
             if self.contour
-            else "Drag a vertex or pin  |  Right-click to remove  |  Esc to exit"
+            else "Drag a pin or vertex  |  Ctrl creates a new pin  |  Right-click removes  |  Esc cancels"
         )
         context.window_manager.modal_handler_add(self)
         return {"RUNNING_MODAL"}
@@ -840,7 +937,20 @@ class OHB_OT_pins(Operator):
                     r.selected = len(r.pins) - 1
             self.finish(context)
             return {"CANCELLED"}
-        if event.type not in {"LEFTMOUSE", "RIGHTMOUSE", "MOUSEMOVE"}:
+        if (
+            self.drag
+            and self.direct
+            and event.type in {"WHEELUPMOUSE", "WHEELDOWNMOUSE"}
+        ):
+            self.radius = float(
+                np.clip(
+                    self.radius * (1.15 if event.type == "WHEELUPMOUSE" else 1 / 1.15),
+                    3,
+                    80,
+                )
+            )
+            self.changed = True
+        elif event.type not in {"LEFTMOUSE", "RIGHTMOUSE", "MOUSEMOVE"}:
             return {"PASS_THROUGH"} if not self.drag else {"RUNNING_MODAL"}
         mapping = screen_map(context, r)
         if not mapping:
@@ -854,12 +964,10 @@ class OHB_OT_pins(Operator):
                 self.finish(context)
                 return {"CANCELLED"}
             distances = np.linalg.norm((w.pixels - xy) * scale, axis=1)
-            near = len(distances) and distances.min() < 13
+            near = len(distances) and distances.min() < 13 and not event.ctrl
             if event.type == "RIGHTMOUSE":
                 if near:
-                    r.pins.remove(int(distances.argmin()))
-                    r.selected = len(r.pins) - 1
-                    diagnostics(s)
+                    remove_pin(s, r, int(distances.argmin()))
                     self.finish(context)
                     return {"FINISHED"}
                 return {"RUNNING_MODAL"}
@@ -882,17 +990,97 @@ class OHB_OT_pins(Operator):
                     return {"RUNNING_MODAL"}
                 i = candidates[ok][0]
                 add_pin(r, i, proj[i])
-            self.original = r.pins[r.selected].xy[:]
+            pin = r.pins[r.selected]
+            self.original = pin.xy[:]
+            self.press = mouse
+            self.grab_offset = np.asarray(self.original) - xy if near else np.zeros(2)
             self.base = vertices(s.base)
             self.modes = model.basis(self.base)
             self.faces = f
-            self.views = [view(ref) for ref in s.refs]
-            for other in self.views:
-                other.weights[~usable(self.v, f, other)] = 0.0
+            self.direct = s.drag_mode == "DIRECT"
+            self.radius = s.radius_mm
+            self.changed = False
+            if self.direct:
+                self.w = view(r)
+                if not self.w.active()[r.selected]:
+                    self.report(
+                        {"INFO"}, "Enable the reference and pin and use nonzero weights"
+                    )
+                    if self.created:
+                        r.pins.remove(r.selected)
+                        r.selected = len(r.pins) - 1
+                    self.finish(context)
+                    return {"CANCELLED"}
+                self.protected = {
+                    ref.pins[i].vertex
+                    for _, ref, i in handles(s, pin.uid)
+                    if not ref.pins[i].side and enabled_handle(ref, ref.pins[i])
+                }
+                self.start = self.v
+                if pin.edit_order:
+                    self.start = local_surface(
+                        s, model.deform(self.base, self.modes, self.c), f, pin.uid
+                    )
+            else:
+                self.views = [view(ref) for ref in s.refs]
+                for other in self.views:
+                    other.weights[~usable(self.v, f, other)] = 0.0
+                self.offset = local_surface(
+                    s, model.deform(self.base, self.modes, self.c), f, pin.uid
+                ) - model.deform(self.base, self.modes, self.c)
             self.drag = True
         if self.drag:
             p = r.pins[r.selected]
-            p.xy = np.clip(xy, 0, r.image.size).tolist()
+            released = event.type == "LEFTMOUSE" and event.value == "RELEASE"
+            self.changed |= np.linalg.norm(mouse - self.press) >= 2
+            if not self.changed and not self.created:
+                if released:
+                    self.finish(context)
+                    return {"FINISHED"}
+                return {"RUNNING_MODAL"}
+            p.xy = np.clip(xy + self.grab_offset, 0, r.image.size).tolist()
+            if self.direct:
+                self.w.pixels[r.selected] = p.xy[:]
+                result, extent = apply_handle(
+                    self.start,
+                    self.faces,
+                    self.w,
+                    r.selected,
+                    self.radius * 0.001,
+                    self.protected,
+                )
+                put(s, result, self.c)
+                if extent is None:
+                    context.area.header_text_set(
+                        "Move onto a scan line crossing the head"
+                    )
+                else:
+                    context.area.header_text_set(
+                        f"Direct · radius {extent * 1000:.1f} mm · Wheel adjusts radius · Esc cancels"
+                    )
+                if released:
+                    self.finish(context)
+                    if extent is None:
+                        p.xy = self.original
+                        put(s, self.v, self.c)
+                        if self.created:
+                            r.pins.remove(r.selected)
+                            r.selected = len(r.pins) - 1
+                        self.report(
+                            {"WARNING"},
+                            "No matching silhouette. Try closer to the head",
+                        )
+                        return {"CANCELLED"}
+                    p.automatic = False
+                    p.radius_mm = self.radius
+                    s.radius_mm = self.radius
+                    p.edit_order = (
+                        max((order for order, _, _ in handles(s)), default=0) + 1
+                    )
+                    diagnostics(s)
+                    return {"FINISHED"}
+                context.area.tag_redraw()
+                return {"RUNNING_MODAL"}
             self.views[s.index].pixels[r.selected] = p.xy[:]
             if time.monotonic() - self.last > 0.045:
                 if any(w.active().any() for w in self.views):
@@ -906,12 +1094,14 @@ class OHB_OT_pins(Operator):
                         preview=True,
                         modes=self.modes,
                         faces=self.faces,
+                        offset=self.offset,
                     )
                     put(s, v, c)
                 self.last = time.monotonic()
             context.area.tag_redraw()
             if event.type == "LEFTMOUSE" and event.value == "RELEASE":
                 p.automatic = False
+                p.edit_order = 0
                 self.finish(context)
                 if any(w.active().any() for w in self.views):
                     bpy.ops.ohb.fit(action="all")
@@ -981,6 +1171,9 @@ class OHB_PT_main(Panel):
             button(box, "View through Camera", "camera")
             box = section("Landmarks")
             button(box, "Auto Detect", "detect", "ohb.fit")
+            box.row(align=True).prop(s, "drag_mode", expand=True)
+            if s.drag_mode == "DIRECT":
+                box.prop(s, "radius_mm", slider=True)
             box.operator("ohb.pins", text="Add Pin / Move Pin")
             box.operator("ohb.pins", text="Add Silhouette Pin").contour = True
             box.prop(s, "overlay")
@@ -994,6 +1187,8 @@ class OHB_PT_main(Panel):
                 box.prop(p, "enabled")
                 box.prop(p, "weight")
                 button(box, "Remove Pin", "unpin")
+            if handles(s):
+                button(box, "Clear Local Edits", "clear_edits")
             button(box, "Reset Pins", "clear")
             box = section("Reconstruction")
             box.prop(s, "locked")

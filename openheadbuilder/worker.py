@@ -58,8 +58,16 @@ def solve(folder):
             w = View(*vals)
             w.weights[~usable(current, faces, w)] = 0.0
             views.append(w)
-        vertices, c, p = fit(base, views, faces=faces, **settings)
-        np.savez(folder / "output.npz", v=vertices, c=c, p=p)
+        vertices, c, p = fit(
+            base, views, faces=faces, offset=data.get("offset"), **settings
+        )
+        np.savez(
+            folder / "output.npz",
+            v=vertices,
+            c=c,
+            p=p,
+            camera_only=settings["camera_only"],
+        )
 
 
 if __name__ == "__main__":

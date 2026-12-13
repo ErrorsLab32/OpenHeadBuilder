@@ -163,10 +163,16 @@ def fit(
     preview=False,
     modes=None,
     faces=None,
+    offset=None,
 ):
     """Return new vertices, coefficients and poses. Inputs stay immutable."""
     if modes is None:
         modes = basis(base)
+    reference = base
+    if offset is not None:
+        if np.shape(offset) != base.shape or not np.isfinite(offset).all():
+            raise ValueError("Invalid manual correction")
+        base = base + offset
     k = modes.shape[-1]
     coeff = np.zeros(k) if initial is None else np.array(initial, float)
     if coeff.shape != (k,) or not np.isfinite(coeff).all():
@@ -246,7 +252,7 @@ def fit(
             if label.startswith("mouth-") and not label.startswith("mouth-scale"):
                 prior_matrix[j, j] *= 2.5
         if base.shape == assets()["base"].shape and np.allclose(
-            base, assets()["base"], atol=1e-6
+            reference, assets()["base"], atol=1e-6
         ):
             # Preserve local rim separation, including the hidden labial surface.
             for mirror in (False, True):

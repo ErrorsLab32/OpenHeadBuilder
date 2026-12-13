@@ -17,6 +17,7 @@ with ZipFile(out, "w", compression=ZIP_DEFLATED) as z:
         "__init__.py",
         "__main__.py",
         "addon.py",
+        "direct.py",
         "solver.py",
         "model.py",
         "hm08.npz",
