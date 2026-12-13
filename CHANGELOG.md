@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0 — Direct Pin Editing (2026-12-13)
+
+- Added Direct dragging with a live radius control, fixed cameras and smooth local deformation for regular and silhouette pins.
+- Preserved local edits across multi-view fitting and saved sessions. Added protection for earlier regular handles and a command to clear local edits.
+- Kept the original optimization workflow under Fit. Existing 0.2.0 sessions use the same head topology.
+- Added projection, falloff, neighboring handle, contour and Blender integration checks.
+
 ## 0.2.0 — Anatomical Reconstruction
 
 - Replaced the procedural head with a CC0 HM08 head and neck, 103 MPFB-derived modes and reproducible asset compilation.

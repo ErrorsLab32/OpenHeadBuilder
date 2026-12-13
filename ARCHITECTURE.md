@@ -36,7 +36,13 @@ The optimizer has no global scale mode. It regularizes major changes to jaw and 
 
 Visibility is sampled at the beginning of each fit by testing projected vertices against perspective-correct triangle depth. Review occluding contours after large pose changes. The optional detector supplies sparse vertex matches and a soft yaw prior. Its subject-independent anatomical mapping is approximate. Manual pins retain their vertex IDs across fits.
 
-Blender previews two fixed-camera iterations during a drag. A local Python worker handles refinement and optional landmark inference. Numeric snapshots use a temporary directory, NumPy archives without pickle and JSON. The UI applies results on the main thread. The .blend holds RNA properties, meshes, cameras and image links. Keep external files accessible for repeated detection.
+In Fit mode Blender previews two fixed-camera iterations during a drag. A local Python worker handles refinement and optional landmark inference. Numeric snapshots use a temporary directory, NumPy archives without pickle and JSON. The UI applies results on the main thread. The .blend holds RNA properties, meshes, cameras and image links. Keep external files accessible for repeated detection.
+
+## Direct editing in Blender
+
+Direct mode back-projects a pixel displacement into the camera plane at the selected vertex depth. Distance in 3D controls a compact cubic falloff (1 - t)^2 (1 + 2t), where t is distance divided by the effective radius, clamped to [0, 1]. The radius is at least twice the displacement to bound the gradient. A regular handle moves up to 35 mm. Earlier regular handles limit influence near their vertices with complementary falloffs. A moving contour uses interpolated support and up to three resampling passes.
+
+Each edited pin stores its target, radius and edit order. Drag previews start from an immutable snapshot, excluding the previous contribution of the current handle. The global worker adds the local displacement field as a fixed offset while optimizing the original basis. Blender replays enabled handles on the resulting parametric surface in chronological order. A camera-only fit leaves the mesh unchanged. Refreshing errors rebuilds active handles with the current cameras. Direct displacement does not use the coefficient stiffness or symmetry priors. Conflicting views of the same vertex require manual review.
 
 ## Moving silhouette constraints
 

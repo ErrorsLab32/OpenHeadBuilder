@@ -4,13 +4,13 @@
 
 An offline Blender 5.3 extension for fitting a neutral head to multiple photographs. Each photograph has its own perspective camera. All views constrain the same mesh. The CPU solver needs no account, cloud service or CUDA.
 
-**0.2.0 introduces an anatomical head and neck.** The bundled CC0 MakeHuman HM08 surface has 4,284 vertices, 8,524 triangles and 103 shape modes derived from MPFB targets. Inspect the fitted lids, lips, nose and profile against the photographs before sculpting. Likeness and MetaHuman Identity acceptance require individual review.
+**0.3.0 adds direct pin editing.** Drag a vertex to a feature in the photograph and use the mouse wheel to change how much of the surrounding surface follows. The bundled CC0 MakeHuman HM08 surface has 4,284 vertices, 8,524 triangles and 103 shape modes derived from MPFB targets. Inspect the fitted lids, lips, nose and profile against the photographs before sculpting. Likeness and MetaHuman Identity acceptance require individual review.
 
-**Migration** — Start a fresh head when moving from 0.1.0. The earlier topology, pins and 21 coefficients cannot be reused directly. Keep the original .blend and export its mesh separately before upgrading.
+**Migration** — Save a backup first. Existing 0.2.0 scenes keep their topology, references, pins and fitted shape. Direct mode is the new default. Start a fresh head when moving from 0.1.0. The earlier topology, pins and 21 coefficients cannot be reused directly. Keep the original .blend and export its mesh separately before upgrading.
 
 ## Install
 
-1. Download **openheadbuilder-0.2.0.zip** from [Releases](https://github.com/ErrorsLab32/OpenHeadBuilder/releases). Use the extension asset, not GitHub's automatic source archive.
+1. Download **openheadbuilder-0.3.0.zip** from [Releases](https://github.com/ErrorsLab32/OpenHeadBuilder/releases). Use the extension asset, not GitHub's automatic source archive.
 2. In Blender 5.3, open **Edit → Preferences → Get Extensions**. Choose **Install from Disk** in the top-right menu and select the intact ZIP.
 3. Enable OpenHeadBuilder. In the 3D Viewport press **N** and select **OpenHeadBuilder**. The manual workflow uses Blender's bundled Python and NumPy.
 
@@ -18,11 +18,18 @@ An offline Blender 5.3 extension for fitting a neutral head to multiple photogra
 
 1. Start in an empty scene with default metric scale. Choose **Create Head** or import an outward-facing OBJ in metres, centred near the origin, Z up, face toward negative Y. Custom bases should have similar proportions and the eyes near Z=0 and a crown-to-chin height near 0.226 m. Keep vertex order, topology and object transforms unchanged.
 2. **Add Images** accepts PNG, JPEG and WebP files. Select each row and choose a starting angle. Use close, centred, upright portraits with a neutral expression. Set the 36 mm sensor equivalent focal length if known. The camera view uses the reference dimensions and changes the scene render aspect. Removing the last reference restores the previous camera and dimensions.
-3. Use **View through Camera**, then **Add Pin / Move Pin**. Press on a visible wire vertex and drag it onto the matching feature in the photograph. The tool finishes on release. Invoke it again to move another point or right-click a pin to remove it. Esc cancels a drag. For profiles, mark the visible ear, nose tip, chin and skull contour separately. Avoid occluded features.
-4. For manual alignment, lock cameras while placing the first anchors. Use at least six well-spaced pins on stable features per photo, then unlock and **Fit Camera**. Pose updates need four distinct visible vertices. Each drag previews shape and triggers an all-view solve on release. Lock cameras after calibration if needed.
+3. Use **View through Camera**. For initial alignment select **Fit** under **Landmarks**, then **Add Pin / Move Pin**. Press on a visible wire vertex and drag it onto the matching feature in the photograph. The tool finishes on release. Invoke it again to move another point or right-click a pin to remove it. Esc cancels a drag. For profiles, mark the visible ear, nose tip, chin and skull contour separately. Avoid occluded features.
+4. For manual alignment, lock cameras while placing the first anchors. Use at least six well-spaced pins on stable features per photo, then unlock and **Fit Camera**. Pose updates need four distinct visible vertices. In Fit mode each drag previews shape and triggers an all-view solve on release. Lock cameras after calibration if needed.
 5. **Fit Current View** optimizes against one reference. **Fit All Views** refines all enabled cameras and the common shape. Blue marks show projections. Green targets turn red above six pixels of error. Grey targets are disabled. The reference list reports RMS error over visible active pins after a fit or **Refresh Errors**. Reduce weights on inconsistent features, disable bad references or increase stiffness. Symmetry discourages left/right differences.
-6. Switch **Display** from Wire to Solid to inspect the surface. Save a private .blend and keep its linked photographs available. Pack resources in Blender for portability, but retain external files for automatic detection. A session stores the base mesh, coefficients, camera objects, images, pins and settings. Delete Head removes the reconstruction and reference cameras from the scene.
+6. Switch to **Direct** for local corrections. Switch **Display** from Wire to Solid to inspect the surface. Save a private .blend and keep its linked photographs available. Pack resources in Blender for portability, but retain external files for automatic detection. A session stores the base mesh, coefficients, camera objects, images, pins and settings. Delete Head removes the reconstruction and reference cameras from the scene.
 7. Export OBJ (metres, Z up) or FBX from Object Mode. Export validates triangle area, winding and non-adjacent intersections. Verify scale and direction in the target application before production use.
+
+## Adjust a feature by hand
+
+1. After calibration, choose **Landmarks → Direct → Add Pin / Move Pin**. Drag an existing target or a visible mesh vertex onto the feature. Hold Ctrl when pressing to create a new pin close to another target. Release to keep the edit or press Esc to cancel. Invoke the tool once per drag.
+2. Roll the wheel during a drag or set **Radius (mm)** before pressing. Try 8–12 mm for a lid or lip, 18 mm for the nose and 30–45 mm for a cheek. Radius controls the footprint. A regular pin follows the target at fixed depth in this camera. Check a second angle for depth and use **Add Silhouette Pin** on a profile.
+3. Pink targets mark direct edits. The cameras stay fixed during a direct drag. **Fit All Views** refines the shared shape and replays local edits. Older nearby regular handles resist movement. Very close or conflicting pins can still shift, and the most recent edit takes priority. Large drags widen the affected area and displacement is limited to 35 mm per regular handle. Inspect the result in Solid display.
+4. To temporarily disable an edit, uncheck **Use pin** and click **Refresh Errors**. The pin and reference must both be enabled with positive weights. **Clear Local Edits** clears the local layer across all images and keeps the fitted coefficients and pin targets. Those targets still influence future fits. Use **Remove Pin** to delete a target.
 
 ## Silhouette and anatomical controls
 
